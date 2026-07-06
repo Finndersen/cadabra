@@ -76,17 +76,23 @@ Every change to any of the 4 runtime template files (`runtime.js`, `kernel.js`,
 
 ## Writing a changelog entry
 
+Keep entries short and high-level — this file is a version-history skim, not
+implementation documentation. For backward-compatible (patch/minor) entries,
+1-3 sentences on *what changed and why* is enough; don't name internal
+function/variable names or describe the implementation (that's what the code
+and commit are for). The exception is **MAJOR** entries, which need a full,
+concrete **Migration** section — that's the one place detail is required,
+since an upgrading agent acts on it directly.
+
 Copy this template into `RUNTIME_CHANGELOG.md` above the previous latest entry:
 
 ```md
 ## X.Y.Z — YYYY-MM-DD — patch|minor|MAJOR
 
-**Type:** patch|minor|MAJOR
 **Auto-upgrade safe:** yes | no — reason
 **model.js compatibility:** Fully backward-compatible. | Breaking: <what changed>.
 
-### Changes
-- Bullet list of what changed and why.
+1-3 sentences: what changed and why, at a high level.
 
 ### Migration (MAJOR only)
 Step-by-step guide for an agent upgrading an existing project's model.js.
