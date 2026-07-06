@@ -66,9 +66,13 @@ function buildZip(files){
   return out;
 }
 function panelDXF(pts,label){
-  let s='0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n';
-  s+='0\nLWPOLYLINE\n8\nCUT\n90\n'+pts.length+'\n70\n1\n43\n0\n';
-  for(const p of pts) s+='10\n'+p[0].toFixed(3)+'\n20\n'+p[1].toFixed(3)+'\n';
+  // R12 (AC1009) DXF — the widest-accepted cut-file format. R12 predates LWPOLYLINE,
+  // so a closed outline is a heavyweight POLYLINE (66=1 "vertices follow", 70=1 closed)
+  // + one VERTEX per point + SEQEND. R12 needs no entity handles or subclass markers.
+  let s='0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1009\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n';
+  s+='0\nPOLYLINE\n8\nCUT\n66\n1\n70\n1\n';
+  for(const p of pts) s+='0\nVERTEX\n8\nCUT\n10\n'+p[0].toFixed(3)+'\n20\n'+p[1].toFixed(3)+'\n';
+  s+='0\nSEQEND\n8\nCUT\n';
   const cx=pts.reduce((a,p)=>a+p[0],0)/pts.length, cy=pts.reduce((a,p)=>a+p[1],0)/pts.length;
   s+='0\nTEXT\n8\nLABEL\n10\n'+cx.toFixed(2)+'\n20\n'+cy.toFixed(2)+'\n40\n14\n1\n'+label+'\n0\nENDSEC\n0\nEOF\n';
   return s;
@@ -317,7 +321,12 @@ function boot(libs){
       lp.push(a[0],a[1],a[2],b[0],b[1],b[2]); }
     const lg=new THREE.BufferGeometry(); lg.setAttribute('position',new THREE.Float32BufferAttribute(lp,3));
     const edges=new THREE.LineSegments(lg, part.fab==='printed'?baseLineMat:lineMat);
-    edges.name='edges'; g.add(edges);
+    // direct-engine edges are literal straight polygon sides (built above from
+    // edgeFaces loops) — each rendered segment IS a real edge, so its length is
+    // exactly right for hover readout. Kernel-tier edges (out.geometry branch,
+    // above) are tessellated B-rep curves and are deliberately left untagged:
+    // a tessellation sub-segment's length isn't the true edge/curve length.
+    edges.name='edges'; edges.userData.hoverable=true; g.add(edges);
   }
   function applyVisAndStyle(){
     for(const part of SCHEMA){
@@ -328,6 +337,57 @@ function boot(libs){
       if(edges) edges.visible = view.styles[part.id]!=='wire';
     }
   }
+  // ---- edge-length hover readout (direct-engine parts only — see the
+  // 'hoverable' tag set in renderPartMesh) ----
+  const edgeRaycaster=new THREE.Raycaster();
+  const edgeTip=document.getElementById('edgeTip');
+  const EDGE_OCCLUSION_EPS=0.5;   // mm — edges lying on the nearest face's own
+                                  // boundary land at ~this face's distance; a
+                                  // genuinely hidden edge sits meaningfully behind it.
+  function hoverableEdgeObjects(){
+    const list=[];
+    for(const part of SCHEMA){ if(!view.vis[part.id]) continue;
+      const e=partGroups[part.id].getObjectByName('edges');
+      if(e && e.userData.hoverable) list.push(e); }
+    return list;
+  }
+  function visibleMeshObjects(){
+    const list=[];
+    for(const part of SCHEMA){ if(!view.vis[part.id]) continue;
+      const m=partMeshes[part.id]; if(m) list.push(m); }
+    return list;
+  }
+  function hideEdgeTip(){ if(edgeTip) edgeTip.hidden=true; }
+  renderer.domElement.addEventListener('pointermove', e=>{
+    if(_rot){ hideEdgeTip(); return; }         // don't fight the custom orbit-drag
+    const targets=hoverableEdgeObjects();
+    if(!targets.length){ hideEdgeTip(); return; }
+    const rect=renderer.domElement.getBoundingClientRect();
+    const ndc=new THREE.Vector2(
+      ((e.clientX-rect.left)/rect.width)*2-1,
+      -((e.clientY-rect.top)/rect.height)*2+1);
+    // world-unit pick threshold scaled by camera distance so it feels like a
+    // constant screen-space width regardless of zoom level.
+    edgeRaycaster.params.Line.threshold=camera.position.distanceTo(controls.target)*0.004;
+    edgeRaycaster.setFromCamera(ndc,camera);
+    const hits=edgeRaycaster.intersectObjects(targets,false);
+    if(!hits.length){ hideEdgeTip(); return; }
+    const hit=hits[0];
+    // Reject edges hidden behind a nearer solid face along the same ray —
+    // otherwise an edge on the far side of the part would tooltip right
+    // through whatever's in front of it.
+    const faceHits=edgeRaycaster.intersectObjects(visibleMeshObjects(),false);
+    if(faceHits.length && faceHits[0].distance < hit.distance-EDGE_OCCLUSION_EPS){ hideEdgeTip(); return; }
+    const pos=hit.object.geometry.getAttribute('position');
+    const a=new THREE.Vector3().fromBufferAttribute(pos,hit.index);
+    const b=new THREE.Vector3().fromBufferAttribute(pos,hit.index+1);
+    if(edgeTip){
+      edgeTip.hidden=false; edgeTip.textContent=a.distanceTo(b).toFixed(1)+' mm';
+      edgeTip.style.left=(e.clientX-rect.left+14)+'px'; edgeTip.style.top=(e.clientY-rect.top+14)+'px';
+    }
+  });
+  renderer.domElement.addEventListener('pointerleave',hideEdgeTip);
+
   function eachVertex(out, dz, cb){
     if(out.faces && out.faces.length){
       for(const f of out.faces) for(const v of f) cb(v[0], v[1], v[2]+dz);
@@ -854,5 +914,5 @@ function boot(libs){
   rebuild();
 }
 
-window.CADABRA = { boot, version: "2.3.1" };
+window.CADABRA = { boot, version: "2.4.1" };
 })();
