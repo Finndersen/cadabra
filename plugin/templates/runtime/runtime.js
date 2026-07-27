@@ -27,6 +27,41 @@ const unit=a=>{const l=len(a)||1;return [a[0]/l,a[1]/l,a[2]/l];};
 function triangulate(faces){ const t=[];
   for(const f of faces) for(let k=1;k<f.length-1;k++) t.push([f[0],f[k],f[k+1]]); return t; }
 
+// Manifold/watertight analysis: weld vertices (quantize ~1e-4), fan-triangulate
+// (reusing triangulate above), then classify edges by triangle-usage count.
+// A part is a single watertight solid iff shells==1 and boundary==nonManifold==0.
+// Mirrors exports/base_geom_check.mjs and exports/analyze_stl.mjs — keep in sync.
+function analyzeManifold(faces){
+  const tris=triangulate(faces);
+  const Q=1e-4;
+  const key=v=>v.map(c=>Math.round(c/Q)).join(',');
+  const vid=new Map(), verts=[];
+  const id=v=>{ const k=key(v); if(vid.has(k)) return vid.get(k); const i=verts.length; vid.set(k,i); verts.push(v); return i; };
+  const triIds=tris.map(t=>t.map(id));
+
+  const parent=verts.map((_,i)=>i);
+  const find=x=>{ while(parent[x]!==x){ parent[x]=parent[parent[x]]; x=parent[x]; } return x; };
+  const uni=(a,b)=>{ a=find(a); b=find(b); if(a!==b) parent[a]=b; };
+  for(const t of triIds){ uni(t[0],t[1]); uni(t[1],t[2]); }
+  const compTris={};
+  for(const t of triIds){ const r=find(t[0]); compTris[r]=(compTris[r]||0)+1; }
+  const shells=Object.keys(compTris).length;
+
+  const edge=(a,b)=>a<b?a+'_'+b:b+'_'+a;
+  const ec=new Map();
+  for(const t of triIds) for(const [a,b] of [[t[0],t[1]],[t[1],t[2]],[t[2],t[0]]]){
+    const e=edge(a,b); ec.set(e,(ec.get(e)||0)+1);
+  }
+  let boundaryEdges=0, nonManifoldEdges=0;
+  for(const c of ec.values()){ if(c===1) boundaryEdges++; else if(c>2) nonManifoldEdges++; }
+
+  return {
+    shells, boundaryEdges, nonManifoldEdges,
+    watertight: shells===1 && boundaryEdges===0 && nonManifoldEdges===0,
+    triangleCount: tris.length, weldedVertexCount: verts.length,
+  };
+}
+
 /* ============================================ panel-flatten / DXF / zip (export) */
 function flatten(t){
   const o=t[0], u=unit(sub(t[1],o));
@@ -894,6 +929,12 @@ function boot(libs){
     setView(name){ if(VIEWS[name]) setView(VIEWS[name]); },
     report(){ return geometryReport(); },
     parts(){ return SCHEMA.map(p=>({ id:p.id, name:p.name, fab:p.fab, exports:p.exports||[] })); },
+    manifold(partId){
+      if(partId!=null){ const out=lastOuts[partId]; return out&&out.faces?analyzeManifold(out.faces):null; }
+      const all={};
+      for(const part of SCHEMA){ const out=lastOuts[part.id]; if(out&&out.faces) all[part.id]=analyzeManifold(out.faces); }
+      return all;
+    },
     render(){ renderer.render(scene,camera); },
     screenshot(){ renderer.render(scene,camera); return renderer.domElement.toDataURL('image/png'); },
     ready:true,

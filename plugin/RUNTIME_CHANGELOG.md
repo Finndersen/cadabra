@@ -24,6 +24,20 @@ type (`patch` / `minor` / `MAJOR`). Below that:
 
 ---
 
+## Unreleased
+
+**Auto-upgrade safe:** yes (pending a version bump)
+**model.js compatibility:** Fully backward-compatible. No changes to model.js API.
+
+Added `window.__app.manifold(partId?)` — a manifold/watertight analysis for a
+part's built geometry (or all parts, if called with no argument). Welds
+vertices, fan-triangulates, and reports `{ shells, boundaryEdges,
+nonManifoldEdges, watertight, triangleCount, weldedVertexCount }`; a part is
+`watertight` iff `shells===1` and both edge-defect counts are `0`. `verify.mjs`
+gates on this for parts with `fab === 'printed'` (cut-sheet/other fab types are
+reported informationally only, since they're intentionally not solids) and
+skips the gate gracefully on projects whose runtime predates this hook.
+
 ## 2.4.1 — 2026-07-06 — patch
 
 **Auto-upgrade safe:** yes

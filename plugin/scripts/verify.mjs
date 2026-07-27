@@ -9,7 +9,10 @@
      2. window.__app hook present (with the required methods)
      3. the last build completed without error (window.__app.lastError)
      4. screenshot() returns a valid PNG
-   ...then prints each part's metrics rows (informational — no pass/fail).
+     5. printed parts are a single watertight solid (window.__app.manifold()) —
+        skipped gracefully on older runtimes that lack the manifold() hook
+   ...then prints each part's metrics rows and a manifold status line
+   (informational — no pass/fail, except gate 5 above for printed parts).
 
    Screenshot capture, param overrides, camera views, and config loading are
    additive — opt in with flags. The gates run the same way either way, so
@@ -99,7 +102,8 @@ const HELP = `cadabra verify — gate a project index.html and optionally captur
 const REQUIRED_HOOK_METHODS = ["setParams", "getState", "loadConfig", "setVisible", "setStyle", "render", "screenshot"];
 
 function printGate(g) {
-  console.log("  " + (g.pass ? "PASS" : "FAIL") + "  " + g.label + (!g.pass && g.detail ? " — " + g.detail : ""));
+  const status = g.skipped ? "SKIP" : (g.pass ? "PASS" : "FAIL");
+  console.log("  " + status + "  " + g.label + (!g.pass && g.detail ? " — " + g.detail : ""));
 }
 
 export async function run(opts) {
@@ -107,7 +111,7 @@ export async function run(opts) {
   const browser = await chromium.launch();
   const consoleErrors = [];
   const gates = [];
-  let state = null, report = null, outPath = null;
+  let state = null, report = null, outPath = null, manifoldLines = null;
   try {
     const page = await browser.newPage({ viewport: { width: opts.width, height: opts.height } });
     page.on("console", (m) => {
@@ -172,6 +176,37 @@ export async function run(opts) {
     }
     gates.push({ label: shotOk && outPath ? "screenshot valid → saved to " + outPath : "screenshot() returns a valid PNG", pass: shotOk });
 
+    // gate 5: printed parts must each be a single watertight solid. Cut-sheet
+    // (and other non-printed) parts are intentionally zero-thickness/thickened
+    // panels, not solids, so they're reported informationally but never fail.
+    // window.__app.manifold() is newer than window.__app itself — projects on
+    // an older runtime won't have it, so skip (not fail) when it's missing.
+    const hasManifoldHook = await page.evaluate(() => typeof window.__app.manifold === "function");
+    if (hasManifoldHook) {
+      const partsMeta = await page.evaluate(() => window.__app.parts());
+      const manifoldByPart = await page.evaluate(() => window.__app.manifold());
+      const failing = [];
+      for (const p of partsMeta) {
+        const m = manifoldByPart[p.id];
+        if (p.fab === "printed" && m && !m.watertight) {
+          failing.push(p.name + " (shells=" + m.shells + ", boundary=" + m.boundaryEdges + ", non-manifold=" + m.nonManifoldEdges + ")");
+        }
+      }
+      gates.push({
+        label: "printed parts are a single watertight solid",
+        pass: failing.length === 0,
+        detail: failing.join(" | "),
+      });
+      manifoldLines = partsMeta.map((p) => {
+        const m = manifoldByPart[p.id];
+        if (!m) return "  " + p.name + ": manifold — no geometry built";
+        return "  " + p.name + " (" + p.fab + "): " + (m.watertight ? "watertight" : "NOT watertight") +
+          "  [shells=" + m.shells + " boundary=" + m.boundaryEdges + " non-manifold=" + m.nonManifoldEdges + "]";
+      });
+    } else {
+      gates.push({ label: "printed parts are a single watertight solid", pass: true, skipped: true, detail: "window.__app.manifold not present — older runtime, skipping" });
+    }
+
     report = await page.evaluate(() => window.__app.report());
     if (opts.dump) {
       state = await page.evaluate(() => window.__app.getState());
@@ -193,6 +228,10 @@ export async function run(opts) {
       const part = report.parts[id];
       console.log("  " + part.name + ":");
       for (const [label, val] of part.estimate.rows) console.log("    " + label + ": " + val);
+    }
+    if (manifoldLines && manifoldLines.length) {
+      console.log("\n  manifold:");
+      for (const line of manifoldLines) console.log(" " + line);
     }
   }
 

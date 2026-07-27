@@ -36,6 +36,25 @@ Faces  →  Array<Array<[x:number, y:number, z:number]>>
   Array of 3D polygons. Each polygon is an array of [x,y,z] vertices wound so
   the outward normal faces away from the model interior.
 
+  WATERTIGHTNESS — for any part that must be a solid (fab:'printed', or any
+  direct-engine part exported as a solid STL), faces must form a SINGLE CLOSED
+  2-MANIFOLD: every edge shared by exactly two faces — no open/boundary edges
+  (holes), no non-manifold edges (>2 faces meeting), no disconnected shells,
+  no zero-thickness/knife edges (surfaces pinching to zero wall thickness).
+  The direct engine does NOT boolean-union geometry — a closed sub-solid
+  (e.g. an internal rib) that merely interpenetrates the body stays a SEPARATE
+  shell in the STL, not joined to it. Practical rules: adjacent surface bands
+  must reuse the SAME loop vertices/objects (identical coordinates weld into
+  one edge), cap every tube end, and integrate internal reinforcement
+  (ribs/gussets) into the one manifold by sharing edges with the walls/floor/
+  ceiling they connect rather than floating them as independent prisms. Parts
+  that genuinely need boolean union/intersection should use engine:'kernel'
+  (OpenCASCADE .fuse()/.cut()), which is manifold by construction.
+  cut-sheet/milled panels are exempt — they're intentionally thin/zero-
+  thickness, not solids. Check your work with window.__app.manifold(partId)
+  (shells==1, boundaryEdges==0, nonManifoldEdges==0 ⇒ watertight:true) and
+  verify.mjs's watertight gate.
+
 BuildCtx
   { [partId]: buildOut, MATERIALS:{ [key]:{ rho:number, price:number } } }
   Shared build context passed to build/transform/metrics/cost.
@@ -163,7 +182,10 @@ later parts and read by `estimate()` and the agent report.
 
 `exports:['stl']` works on any direct-engine part — the runtime triangulates
 `out.faces` into ASCII STL automatically. Only use kernel for STEP export,
-watertight guarantee, or non-prismatic B-rep geometry.
+watertight guarantee, or non-prismatic B-rep geometry. For `fab:'printed'`
+parts, `faces` must still describe a single watertight solid yourself — see
+the WATERTIGHTNESS note under the `Faces` type above — since the direct
+engine has no boolean union to merge overlapping shells for you.
 
 ```js
 function buildBox(p) {

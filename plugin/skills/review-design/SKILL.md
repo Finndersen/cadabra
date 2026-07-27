@@ -74,6 +74,9 @@ Read `review_data.json`. It contains:
   - `engine` (`direct` or `kernel`), `fab`
 - **`report.assembly`** — overall height, footprint, BOM total, part count
 
+`window.__app.manifold(partId)` (or with no arg, all parts) is also available
+for on-demand watertightness checks — see the 3D-printing checklist below.
+
 Also view `review.png` to visually inspect the model.
 
 ## Step 3 — Apply the checklist
@@ -98,6 +101,7 @@ Material densities for weight calculation:
 | **Part fits print bed** | Compare `bbox.size[0]` and `bbox.size[1]` against bed limits from PROJECT.md. |
 | **Hollow parts have drain holes ≥ 2 mm** | Check if any enclosed volumes exist and whether drainage is modelled. |
 | **Weight estimate reasonable** | `vol` (mm³) × density / 1000 = grams. Cross-check with the part's metrics/cost data. |
+| **Single watertight solid** | Run `verify.mjs` (watertight gate) or call `window.__app.manifold(partId)` and confirm `watertight:true` (shells==1, 0 boundary edges, 0 non-manifold edges). Disconnected shells, holes, non-manifold edges, or zero-thickness edges are an Issue — it won't slice/print as a solid. |
 
 ---
 
@@ -109,6 +113,7 @@ Material densities for weight calculation:
 | **Large flat faces (> ~30 × 30 mm) risk suction / delamination** | Identify large planar areas in model.js; suggest drain holes or ribs if present. |
 | **Fine features may be fragile** | Flag any feature < 1 mm in a stress-bearing role. |
 | **Part fits build volume** | Compare `bbox.size` against resin printer build volume from PROJECT.md. |
+| **Single watertight solid** | Run `verify.mjs` (watertight gate) or call `window.__app.manifold(partId)` and confirm `watertight:true` (shells==1, 0 boundary edges, 0 non-manifold edges). Disconnected shells, holes, non-manifold edges, or zero-thickness edges are an Issue — it won't slice/print as a solid. |
 
 ---
 
