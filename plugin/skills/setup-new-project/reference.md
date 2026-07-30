@@ -85,6 +85,9 @@ window.MODEL = {
   fab:       'printed' | 'cut-sheet' | 'milled' | 'carpentry',
   dependsOn: string[],   // ids of parts that must build before this one
   render:    { styles:string[], default:string },
+             // styles: any of 'acrylic' | 'pla' | 'black' | 'darkgrey' | 'clay'
+             // | 'metal' | 'wire'. An unknown key falls back to the raw key as
+             // its dropdown label and renders untextured — check the spelling.
   exports:   ('stl'|'dxf'|'svg'|'step')[],
   params:    (RangeParam | ChoiceParam)[],
   materials?: string[],  // OPTIONAL — keys into MODEL.MATERIALS this part can be
@@ -238,6 +241,41 @@ async build(p, ctx) {
 **The `k.run(fn, params)` function is serialised (`fn.toString()`) and `eval`'d in
 the worker**, so it must be self-contained: it may reference ONLY its `(replicad,
 p)` arguments — no closure over `model.js`. Pass everything it needs via `params`.
+If your geometry derives from another part (a socket that follows a mating part's
+cross-section, say), precompute the profile polygons on the main thread — where
+`ctx` and your JS helpers live — and pass them in as plain `[x,y]` arrays.
+
+**Fuse overlapping volumes, never merely touching ones.** OCC's `.fuse()` unions
+solids that share volume. Two that meet only at a coplanar face or edge (a rib
+ending exactly on the wall it braces) are *not* unioned — OCC silently drops one or
+returns a compound of disjoint solids, with no error. This is the kernel-tier cousin
+of the analytic knife-edge. Always give mating bodies a deliberate overlap, then
+confirm with `window.__app.manifold(partId)`: for kernel parts it measures the
+actual OCC mesh, so `shells:1, boundaryEdges:0, nonManifoldEdges:0` is proof the
+fuse took. (A part with a legitimate through-hole — a cable channel — is genus-1;
+still one watertight solid, still `shells:1`, even though its Euler number isn't 2.)
+
+**Prefer subtractive features to fused-on ones.** A fin fused onto a wall it runs
+parallel to presents coincident faces — exactly the failure above. Carve it out of
+the *cavity cutter* instead: it's then left behind as material integral to the
+surrounding solid, so it cannot fail to connect, and you can over-extend it past the
+outer skin for free — the outer bound clips it flush, with no margin tuning.
+
+**A flat feature meeting a curved profile needs a width-aware sample.** A feature of
+finite width (rib, boss, key) has faces at a *single* sampled value, but the profile
+it meets keeps changing across that width. Sampling only the centre line over- or
+under-reaches at the feature's edges, worst where the profile turns fastest (a
+polygon's sharp corners). Sample the edges too and take the extreme that spans
+correctly: `min` for a face it must penetrate, `max` for an edge it must not
+overshoot. Tell-tale symptom: only *some* instances look wrong.
+
+**Verify against the artifact, not a reimplementation.** Checking geometry by
+re-deriving it in a Node script is tempting, but a helper copied out of `model.js`
+carries its bugs with it — the check then agrees with the model and both are wrong.
+Measure what ships: `manifold()` on the built mesh, or parse the exported STL. To
+prove a feature is actually attached, ray-cast the exported mesh at a few heights and
+check the solid spans are continuous — the renderer draws overlapping-but-unjoined
+solids exactly like a single one, so "it looks fine" is not evidence.
 
 For a kernel part, `metrics()`/`cost()` use the returned `volume` (mm³) directly —
 note a shelled part's volume is the WALL volume, which is what you print. The runtime
