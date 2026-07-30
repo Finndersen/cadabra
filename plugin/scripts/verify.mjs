@@ -60,6 +60,7 @@ function parseArgs(argv) {
   const a = {
     sets: [], width: 1280, height: 900, view: null, config: null, wait: 700,
     out: null, dump: null, part: null, json: false, verbose: false, noFail: false,
+    solveTimeout: 180000,
   };
   for (let i = 2; i < argv.length; i++) {
     const k = argv[i];
@@ -71,6 +72,7 @@ function parseArgs(argv) {
     else if (k === "--width") a.width = parseInt(next(), 10);
     else if (k === "--height") a.height = parseInt(next(), 10);
     else if (k === "--wait") a.wait = parseInt(next(), 10);
+    else if (k === "--solve-timeout") a.solveTimeout = parseInt(next(), 10);
     else if (k === "--dump") a.dump = next();
     else if (k === "--part") a.part = next();
     else if (k === "--json") a.json = true;
@@ -94,6 +96,10 @@ const HELP = `cadabra verify — gate a project index.html and optionally captur
   --width <n>          viewport width (default 1280)
   --height <n>         viewport height (default 900)
   --wait <ms>          extra settle ms after build (default 700)
+  --solve-timeout <ms> max wait for a build to finish (default 180000). A kernel
+                       part's first solve fetches replicad + OpenCASCADE WASM from
+                       CDN (~4 MB compressed) before any boolean work, so allow
+                       generously on a slow link
   --dump <file>        write getState() + report() JSON to this file
   --json               print the full report() to stdout
   --verbose            stream every console/pageerror message live
@@ -111,9 +117,9 @@ export async function run(opts) {
   const browser = await chromium.launch();
   const consoleErrors = [];
   const gates = [];
-  let state = null, report = null, outPath = null, manifoldLines = null;
+  let state = null, report = null, outPath = null, manifoldLines = null, page = null;
   try {
-    const page = await browser.newPage({ viewport: { width: opts.width, height: opts.height } });
+    page = await browser.newPage({ viewport: { width: opts.width, height: opts.height } });
     page.on("console", (m) => {
       if (opts.verbose) console.log("  [console." + m.type() + "] " + m.text());
       if (m.type() === "error") consoleErrors.push(m.text());
@@ -126,7 +132,7 @@ export async function run(opts) {
     console.log("Verifying " + opts.html + "\n  (" + url + ")\n");
     await page.goto(url, { waitUntil: "load" });
     await page.waitForFunction(() => window.__app && window.__app.ready === true, { timeout: 30000 });
-    await page.waitForFunction(() => window.__app && window.__app.solveCount > 0 && !window.__app.solving, { timeout: 60000 });
+    await page.waitForFunction(() => window.__app && window.__app.solveCount > 0 && !window.__app.solving, { timeout: opts.solveTimeout });
 
     if (opts.config) {
       const cfg = JSON.parse(readFileSync(resolve(opts.config), "utf8"));
@@ -140,7 +146,7 @@ export async function run(opts) {
     }
     if (opts.view) await page.evaluate((v) => window.__app.setView && window.__app.setView(v), opts.view);
     // setParams/loadConfig trigger an async rebuild for kernel parts — let it settle.
-    await page.waitForFunction(() => window.__app && !window.__app.solving, { timeout: 60000 }).catch(() => {});
+    await page.waitForFunction(() => window.__app && !window.__app.solving, { timeout: opts.solveTimeout }).catch(() => {});
 
     if (opts.part) {
       const allParts = await page.evaluate(() => window.__app.parts());
@@ -214,6 +220,21 @@ export async function run(opts) {
     }
   } catch (e) {
     gates.push({ label: "harness", pass: false, detail: e.message });
+    // A bare "Timeout 180000ms exceeded" says nothing about WHY. The page usually
+    // knows — a kernel build error, a hook that never came up — so report its state
+    // and the console before closing, rather than leaving nothing to go on.
+    if (page) {
+      const st = await page.evaluate(() => window.__app
+        ? { ready: window.__app.ready, solving: window.__app.solving, solveCount: window.__app.solveCount, lastError: window.__app.lastError }
+        : "window.__app never appeared").catch((err) => "could not read page state: " + err.message);
+      console.log("\n  page state at failure: " + JSON.stringify(st));
+      if (consoleErrors.length) {
+        console.log("  last console errors:");
+        for (const line of consoleErrors.slice(-10)) console.log("    " + line);
+      } else if (!opts.verbose) {
+        console.log("  (no console errors captured — re-run with --verbose to stream all output)");
+      }
+    }
   } finally {
     await browser.close();
   }

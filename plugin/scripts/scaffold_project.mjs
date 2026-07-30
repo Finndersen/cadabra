@@ -149,17 +149,19 @@ project by editing files and using the agent hook and scripts below.
 - **Dimensional inspection** — use the agent hook in the browser console:
   \`window.__app.report()\` returns bbox, volume, cavity dims, and published values
   per part. \`window.__app.getState()\` returns current slider values.
-- **Screenshots** — capture a render for visual review:
-  \`\`\`
-  node ${pluginRoot}/scripts/screenshot.mjs --html ./index.html --out shot.png [--view iso|front|top]
-  \`\`\`
-- **Verification** — confirm the app boots and the agent hook is intact:
+- **Verification & screenshots** — \`verify.mjs\` gates the project (app boots, agent
+  hook intact, last build error-free, printed parts watertight) and captures a
+  render. Add \`--no-fail\` to screenshot a known-broken state without a nonzero exit:
   \`\`\`
   node ${pluginRoot}/scripts/verify.mjs ./index.html
+  node ${pluginRoot}/scripts/verify.mjs ./index.html --out shot.png --view iso [--part <id>]
   \`\`\`
-- **Sandbox note:** \`screenshot.mjs\` and \`verify.mjs\` launch a headless browser
-  via Playwright. If either fails with a permission or operation-not-permitted
-  error, re-run it with the Claude sandbox disabled.
+  Verify against the **saved design**, not schema defaults — they drift apart:
+  \`--config <saved.json>\`. Kernel parts fetch OpenCASCADE WASM from CDN before
+  their first solve; raise \`--solve-timeout\` on a slow link.
+- **Sandbox note:** \`verify.mjs\` launches a headless browser via Playwright. If it
+  fails with a permission or operation-not-permitted error, re-run it with the
+  Claude sandbox disabled.
 
 ## Custom runtime changes
 

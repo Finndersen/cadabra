@@ -3,14 +3,14 @@
    one). NOT part of the core Cadabra flow.
 
    Per the refinements: the default workflow needs NO server and only OCCASIONAL
-   screenshots, so the simple CLI scripts (scripts/screenshot.mjs, verify.mjs)
-   are the primary tools. This driver only earns its keep if you want a warm
-   browser process for frequent renders (e.g. keeping a kernel WASM solve warm).
+   screenshots, so the simple CLI script (scripts/verify.mjs) is the primary tool.
+   This driver only earns its keep if you want a warm browser process for frequent
+   renders (e.g. keeping a kernel WASM solve warm).
 
-   Like the CLI scripts it loads the project's index.html over file:// — the
+   Like the CLI script it loads the project's index.html over file:// — the
    runtime is classic-script + globals + CDN libs, so no static server is needed.
-   One geometry source, three consumers: this driver, the CLI screenshot script,
-   and the live viewer all load the SAME index.html / model.js.
+   One geometry source, three consumers: this driver, verify.mjs, and the live
+   viewer all load the SAME index.html / model.js.
    ============================================================================ */
 import { chromium } from "playwright";
 import { pathToFileURL } from "node:url";
