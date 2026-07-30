@@ -120,7 +120,14 @@ self.onmessage = async (e) => {
     try {
       const shape = _shapes.get(exportShapeId);
       if (!shape) throw new Error("shape no longer cached — nudge a param to rebuild, then retry export");
-      const blob = format === "stl" ? await shape.blobSTL() : await shape.blobSTEP();
+      // Mesh the STL at the same tolerance as the live preview — blobSTL()'s default
+      // tessellation is far finer than any FDM/resin printer resolves and produced
+      // multi-hundred-MB files. Binary rather than ASCII: ~5x smaller at the same
+      // effective precision (float32 ≈ 7 significant figures), and the format every
+      // slicer writes by default. STEP is exact B-rep, no meshing.
+      const blob = format === "stl"
+        ? await shape.blobSTL({ tolerance: 0.05, angularTolerance: 30, binary: true })
+        : await shape.blobSTEP();
       const data = await blob.arrayBuffer();
       self.postMessage({ id, ok: true, result: { data } }, [data]);
     } catch (err) {
@@ -217,7 +224,7 @@ async function ready() {
           _pending.set(id, { resolve, reject });
           _worker.postMessage({ id, fnSource: fn.toString(), params });
         });
-        const out = { volume: result.volume };
+        const out = { volume: result.volume, mesh: result.faces };
         if (THREE) {
           out.geometry = meshToGeometry(THREE, result.faces);
           out.edges = edgesToGeometry(THREE, result.lines);

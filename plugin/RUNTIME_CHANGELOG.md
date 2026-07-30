@@ -38,6 +38,60 @@ gates on this for parts with `fab === 'printed'` (cut-sheet/other fab types are
 reported informationally only, since they're intentionally not solids) and
 skips the gate gracefully on projects whose runtime predates this hook.
 
+`manifold()` now covers **kernel parts too**, by measurement rather than
+assumption. `kernel.js` exposes the raw OCC triangulation as `out.mesh`;
+`manifold()` runs the same weld-and-classify analysis on it that it runs on an
+analytic part's `out.faces`. This catches a silent kernel failure mode: OCC's
+`fuse` drops a body that only *touches* another instead of overlapping it, losing
+geometry with no error reported. `watertight` keys off `shells===1` + zero edge
+defects, not the Euler number, so a valid solid with a through-hole (genus-1)
+still passes.
+
+Added `window.__app.exportBlob(partId, fmt)` → `Promise<dataURL|null>` — the same
+`blobSTL` / `blobSTEP` / `facesToSTL` paths the Export buttons use, but callable
+headlessly (regenerating committed export artifacts, CI, checking the exported
+file itself is watertight).
+
+**STL export is now binary, and meshed at the preview tolerance** (`0.05 mm`) instead
+of OCC's default tessellation, which was far finer than any printer resolves and
+produced multi-hundred-MB files. Binary is ~5x smaller than ASCII at the same
+effective precision (`float32` ≈ 7 significant figures, all the ASCII writer emitted)
+and is what every slicer writes by default; a measured 4378-triangle part went from
+1.06 MiB to 214 KiB with an identical mesh — same shells, edges, winding and volume.
+Both engines changed: kernel parts via `blobSTL({binary:true})`, direct parts via
+`facesToSTL()`, which now returns a `Blob` rather than a string. That last point also
+fixes `exportBlob(id,'stl')` for direct parts, which called `.arrayBuffer()` on a
+string and threw. STEP is unaffected (exact B-rep).
+
+Added `black` and `darkgrey` render styles (the two most common filament colours);
+the valid `render.styles` keys are now enumerated in `reference.md`, which previously
+typed the field only as `string[]`.
+
+**Progressive rendering.** `rebuild()` previously rendered nothing until *every*
+part finished, so a project mixing a fast direct part with a slow kernel part
+stayed entirely blank throughout the kernel cold boot (CDN fetch + WASM init, and
+far longer on a slow link), and a failed kernel build rendered nothing at all. It now commits
+after each part builds and in the `catch`: direct/cached parts appear immediately,
+a slow kernel part pops in when it solves (its estimate card reads "building…"
+meanwhile), and one part failing no longer blanks the others.
+`updateEstimates()` tolerates not-yet-built parts.
+
+**Navigation no longer locks up when zoomed in.** Zoom is multiplicative, and nothing
+bounded the camera's approach to its target (`minDistance` was 0), so `dist` decayed
+toward zero without ever arriving — measured down to 2e-6 mm. Two things broke on the
+way: the camera slipped inside the fixed `near=1` plane (scene clips to blank at
+`dist<1`), and pan, which scales by `dist` to stay screen-space-constant, slowed to a
+standstill (a full swipe moved the target 8e-7 mm). `minDistance`/`maxDistance` are now
+set from the model size, and near/far track the current distance instead of being
+pinned at `1`/`100000` — so close inspection of sub-mm features works at any model
+scale. Added `window.__app.view()` (camera position, target, distance, near/far,
+limits) to make this measurable headlessly.
+
+**`verify.mjs`** gained `--solve-timeout <ms>` (default 180000; the build wait was
+a hardcoded 60000, too short for a kernel cold boot), and now prints the page's
+`{ready, solving, solveCount, lastError}` plus recent console errors when a wait
+times out, instead of only a bare `harness — Timeout` line.
+
 ## 2.4.1 — 2026-07-06 — patch
 
 **Auto-upgrade safe:** yes

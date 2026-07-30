@@ -30,7 +30,19 @@ function triangulate(faces){ const t=[];
 // Manifold/watertight analysis: weld vertices (quantize ~1e-4), fan-triangulate
 // (reusing triangulate above), then classify edges by triangle-usage count.
 // A part is a single watertight solid iff shells==1 and boundary==nonManifold==0.
-// Mirrors exports/base_geom_check.mjs and exports/analyze_stl.mjs — keep in sync.
+// Works for both analytic parts (out.faces — polygon soup) and kernel parts
+// (out.mesh — an OCC-meshed { vertices, triangles } run through meshToFaces): the
+// vertex weld reconciles OCC's per-face-duplicated edge vertices, so a genuinely
+// single solid reports watertight and a bad fuse (disjoint/touching solids) does not.
+function meshToFaces(m){
+  if(!m||!m.vertices||!m.triangles) return null;
+  const v=m.vertices, t=m.triangles, faces=[];
+  for(let i=0;i<t.length;i+=3){
+    const a=t[i]*3, b=t[i+1]*3, c=t[i+2]*3;
+    faces.push([[v[a],v[a+1],v[a+2]],[v[b],v[b+1],v[b+2]],[v[c],v[c+1],v[c+2]]]);
+  }
+  return faces;
+}
 function analyzeManifold(faces){
   const tris=triangulate(faces);
   const Q=1e-4;
@@ -112,14 +124,25 @@ function panelDXF(pts,label){
   s+='0\nTEXT\n8\nLABEL\n10\n'+cx.toFixed(2)+'\n20\n'+cy.toFixed(2)+'\n40\n14\n1\n'+label+'\n0\nENDSEC\n0\nEOF\n';
   return s;
 }
+// Binary STL: 80-byte header, uint32 triangle count, then exactly 50 bytes per
+// triangle (12 little-endian float32 + 2 unused attribute bytes). ~5x smaller than
+// ASCII at the same effective precision — float32 carries ~7 significant figures,
+// which is all the ASCII form was writing anyway — and far faster for slicers to
+// parse. Returns a Blob so callers can both download it and read its bytes.
+// The header must NOT begin with "solid", or naive parsers misread it as ASCII.
 function facesToSTL(faces,name){
-  let s=`solid ${name}\n`;
-  for(const t of triangulate(faces)){
-    const nrm=unit(cross(sub(t[1],t[0]),sub(t[2],t[0])));
-    s+=`facet normal ${nrm[0]} ${nrm[1]} ${nrm[2]}\nouter loop\n`;
-    for(const p of t) s+=`vertex ${p[0]} ${p[1]} ${p[2]}\n`;
-    s+='endloop\nendfacet\n'; }
-  return s+`endsolid ${name}\n`;
+  const tris=triangulate(faces);
+  const buf=new ArrayBuffer(84+tris.length*50), dv=new DataView(buf);
+  new Uint8Array(buf,0,80).set(new TextEncoder().encode('cadabra '+name).subarray(0,80));
+  dv.setUint32(80,tris.length,true);
+  let o=84;
+  for(const t of tris){
+    const n=unit(cross(sub(t[1],t[0]),sub(t[2],t[0])));
+    dv.setFloat32(o,n[0],true); dv.setFloat32(o+4,n[1],true); dv.setFloat32(o+8,n[2],true); o+=12;
+    for(const p of t){ dv.setFloat32(o,p[0],true); dv.setFloat32(o+4,p[1],true); dv.setFloat32(o+8,p[2],true); o+=12; }
+    dv.setUint16(o,0,true); o+=2;
+  }
+  return new Blob([buf],{type:'application/sla'});
 }
 function dl(name,data,mime){
   const b=new Blob([data],{type:mime||'text/plain'});
@@ -208,6 +231,8 @@ function boot(libs){
       transmission:0.92,ior:1.3,thickness:6,transparent:true,opacity:0.92,
       side:THREE.FrontSide,attenuationColor:0x9fe8ef,attenuationDistance:600}),
     pla:    new THREE.MeshStandardMaterial({color:0x7c8794,metalness:0.08,roughness:0.7,side:THREE.DoubleSide}),
+    black:  new THREE.MeshStandardMaterial({color:0x1c1c1e,metalness:0.08,roughness:0.65,side:THREE.DoubleSide}),
+    darkgrey:new THREE.MeshStandardMaterial({color:0x45484c,metalness:0.08,roughness:0.68,side:THREE.DoubleSide}),
     clay:   new THREE.MeshStandardMaterial({color:0xd9d2c8,metalness:0,roughness:0.95,side:THREE.DoubleSide}),
     metal:  new THREE.MeshStandardMaterial({color:0xc2cad2,metalness:0.92,roughness:0.28,side:THREE.DoubleSide}),
     wire:   new THREE.MeshBasicMaterial({color:0x9af0f5,wireframe:true}),
@@ -220,7 +245,7 @@ function boot(libs){
   // is custom so its pivot stays tied to the MODEL CENTRE (world origin) regardless of pan/zoom.
   const PIVOT=new THREE.Vector3(0,0,0);   // model centre — recenter() keeps it at the world origin
   const _UP=new THREE.Vector3(0,0,1);
-  let _rot=false,_px=0,_py=0;
+  let _rot=false,_px=0,_py=0,_fitD=0;   // _fitD: fit distance, sets the nav/depth ranges
   // per-drag state: offsets of camera & target from the pivot, plus a tracked azimuth so the
   // pitch axis never has to be re-derived from (degenerate-at-the-pole) camera vectors.
   const _dO=new THREE.Vector3(), _dT=new THREE.Vector3(); let _theta=0;
@@ -285,6 +310,7 @@ function boot(libs){
   let _anim=null;
   function setView(d){
     const b=recenter(), D=Math.max(b.zhi-b.zlo,2*b.rad)*1.5;
+    applyNavLimits(D);
     animateCamera(new THREE.Vector3(d[0],d[1],d[2]).normalize().multiplyScalar(D), new THREE.Vector3(0,0,0));
   }
   function animateCamera(toPos, toTgt, dur=460){
@@ -440,15 +466,38 @@ function boot(libs){
     world.position.z=-(zlo+zhi)/2;
     return {zlo,zhi,rad};
   }
+  // Bound how close the camera may approach its target. Zoom is multiplicative, so
+  // without a floor `dist` decays toward zero without ever arriving: it slips inside
+  // the near plane (view goes blank) and, because pan is scaled by `dist` to stay
+  // screen-space-constant, panning grinds to a halt with it. minDistance is set from
+  // the model size so sub-mm inspection stays possible on any scale of model.
+  function applyNavLimits(d){
+    _fitD=d;
+    controls.minDistance=Math.max(d*0.001, 0.05);
+    controls.maxDistance=d*20;
+  }
   function fitCamera(){ const b=recenter(); const d=Math.max(b.zhi-b.zlo,2*b.rad)*1.5;
+    applyNavLimits(d);
     camera.position.set(d*0.55,-d*0.78,d*0.42); controls.target.set(0,0,0); controls.update(); }
+  // Tie the depth range to the current distance. A fixed near=1 clips the whole scene
+  // as soon as you zoom within 1 mm of the target, and a fixed 1:100000 range spends
+  // depth precision on space nothing occupies. `far` still has to clear the model, so
+  // it's floored against the fit distance.
+  function updateClip(){
+    const dist=camera.position.distanceTo(controls.target);
+    const near=Math.max(dist*0.05, 0.01);
+    const far=Math.max(dist*20, (_fitD||1000)*3);
+    if(camera.near!==near || camera.far!==far){
+      camera.near=near; camera.far=far; camera.updateProjectionMatrix();
+    }
+  }
   function resize(){ const w=viewEl.clientWidth,h=viewEl.clientHeight;
     renderer.setSize(w,h); renderer.setPixelRatio(window.devicePixelRatio||1);
     camera.aspect=w/h; camera.updateProjectionMatrix(); }
   window.addEventListener('resize',resize);
   let spin=false;
   function frame(){ requestAnimationFrame(frame); if(spin) world.rotation.z+=0.005;
-    controls.update(); renderer.render(scene,camera); renderGizmo(); }
+    controls.update(); updateClip(); renderer.render(scene,camera); renderGizmo(); }
 
   /* ============================================================ rebuild ======= */
   function buildCtx(){ return { MATERIALS }; }
@@ -458,7 +507,7 @@ function boot(libs){
   // skip the wait entirely and rebuild on every input event for true live feedback.
   const HAS_KERNEL_PARTS = SCHEMA.some(p=>p.engine==='kernel');
   const SLIDER_DEBOUNCE_MS = HAS_KERNEL_PARTS ? 200 : 0;
-  let _rebuildSeq=0, _solveCount=0, _didFirstFit=false, _debTimer;
+  let _rebuildSeq=0, _solveCount=0, _fitPartCount=0, _debTimer;
   const _paramHashes={}, _kernelOuts={};
   async function rebuild(){
     const myseq=++_rebuildSeq;
@@ -466,13 +515,40 @@ function boot(libs){
     const hasKernel=SCHEMA.some(p=>p.engine==='kernel');
     if(window.__app) window.__app.solving=true;
     if(hasKernel) setBadge('solving…');
+    // Render whatever has built SO FAR. Called after each part finishes (and again
+    // in the catch), so fast direct parts — and cached kernel parts — appear
+    // immediately instead of waiting on a slow kernel solve, and one part failing
+    // to build (e.g. the kernel worker can't reach its CDN) can no longer blank the
+    // parts that did build. Tolerant of parts still absent from `outs`.
+    const commit=()=>{
+      if(myseq!==_rebuildSeq) return;
+      clearHighlight();
+      lastOuts=outs;
+      lastExportSpecs={};
+      for(const part of SCHEMA){
+        if(outs[part.id]) lastExportSpecs[part.id]=deriveExportSpec(part,outs[part.id],state[part.id],ctx);
+      }
+      let rendered=0;
+      for(let i=0;i<SCHEMA.length;i++){ const part=SCHEMA[i];
+        if(!outs[part.id]) continue;
+        const tz=part.transform?part.transform(state[part.id],ctx).z:0;
+        const exOff=(SCHEMA.length-1-i)*explode;
+        partGroups[part.id].position.z=tz+exOff;
+        renderPartMesh(part,outs[part.id]); rendered++; }
+      applyVisAndStyle(); recenter(); updateEstimates(outs); buildExportPanel(); saveState();
+      // Fit the first time, and again whenever a newly-built part enlarges the
+      // scene (e.g. a slow kernel part popping in after the fast ones).
+      if(rendered>_fitPartCount){ _fitPartCount=rendered; fitCamera(); }
+    };
     try{
       for(const part of orderedParts()){
         if(part.engine==='kernel'){
           const depState=(part.dependsOn||[]).map(id=>state[id]||{});
           const h=JSON.stringify(state[part.id])+'|'+JSON.stringify(depState);
           if(_paramHashes[part.id]===h && _kernelOuts[part.id]){
-            outs[part.id]=_kernelOuts[part.id]; ctx[part.id]=outs[part.id]; continue;
+            outs[part.id]=_kernelOuts[part.id]; ctx[part.id]=outs[part.id];
+            if(hasKernel) commit();
+            continue;
           }
           _paramHashes[part.id]=h;
         }
@@ -481,31 +557,19 @@ function boot(libs){
         if(myseq!==_rebuildSeq) return;
         outs[part.id]=out; ctx[part.id]=out;
         if(part.engine==='kernel') _kernelOuts[part.id]=out;
+        if(hasKernel) commit();   // progressive render (only needed when a slow kernel part is present)
       }
     }catch(err){
       console.error('build failed:',err); setBadge('build error — see console');
-      // Scene keeps whatever rendered on the last successful build (lastOuts isn't
-      // reassigned below), so screenshot() would otherwise still return a "valid"
-      // but stale PNG. lastError lets a headless driver detect that.
+      // Render whatever DID build so a single part's failure (commonly the kernel
+      // worker failing to reach its CDN) doesn't leave the whole page blank.
+      commit();
       if(window.__app){ window.__app.solving=false; window.__app.lastError=String(err&&err.message||err); }
       return;
     }
     if(myseq!==_rebuildSeq) return;
-    clearHighlight();
-    lastOuts=outs;
-    // Derive export specs while ctx still has all parts' outputs.
-    lastExportSpecs={};
-    for(const part of SCHEMA){
-      if(outs[part.id]) lastExportSpecs[part.id]=deriveExportSpec(part,outs[part.id],state[part.id],ctx);
-    }
-    for(let i=0;i<SCHEMA.length;i++){ const part=SCHEMA[i];
-      const tz=part.transform?part.transform(state[part.id],ctx).z:0;
-      const exOff=(SCHEMA.length-1-i)*explode;
-      partGroups[part.id].position.z=tz+exOff;
-      renderPartMesh(part,outs[part.id]); }
-    applyVisAndStyle(); recenter(); updateEstimates(outs); buildExportPanel(); saveState();
+    commit();
     setBadge();
-    if(!_didFirstFit){ _didFirstFit=true; fitCamera(); }
     _solveCount++;
     if(window.__app){ window.__app.solveCount=_solveCount; window.__app.solving=false; window.__app.lastError=null; }
   }
@@ -527,8 +591,12 @@ function boot(libs){
   function updateEstimates(outs){
     const ctx=buildCtx();
     let totalCost=0; const costRows=[];
-    for(const part of SCHEMA){ const e=partEstimate(part, outs[part.id], state[part.id], ctx);
+    for(const part of SCHEMA){
       const box=document.getElementById('est_'+part.id);
+      // A part may not be built yet (progressive render — a slow kernel part still
+      // solving) or may have failed; don't call metrics() with a missing output.
+      if(!outs[part.id]){ if(box) box.innerHTML='<div class="row"><span>building…</span></div>'; continue; }
+      const e=partEstimate(part, outs[part.id], state[part.id], ctx);
       if(box) box.innerHTML=e.rows.map(r=>`<div class="row"><span>${r[0]}</span><b>${r[1]}</b></div>`).join('');
       if(e.cost!=null){ totalCost+=e.cost; costRows.push(`${part.name} ${fmtCost(e.cost)}`); } }
     let h=0;
@@ -613,7 +681,7 @@ function boot(libs){
       const sr=document.createElement('div'); sr.className='selrow';
       sr.innerHTML=`<label>Render style</label><select></select>`;
       const sel=sr.querySelector('select');
-      const styleNames={acrylic:'Translucent acrylic',pla:'Matte (PLA)',clay:'Clay',metal:'Brushed metal',wire:'Wireframe'};
+      const styleNames={acrylic:'Translucent acrylic',pla:'Matte (PLA)',black:'Black (PLA)',darkgrey:'Dark grey (PLA)',clay:'Clay',metal:'Brushed metal',wire:'Wireframe'};
       for(const s of part.render.styles){ const o=document.createElement('option'); o.value=s; o.textContent=styleNames[s]||s;
         if(view.styles[part.id]===s) o.selected=true; sel.appendChild(o); }
       sel.addEventListener('change',()=>{ view.styles[part.id]=sel.value; applyVisAndStyle(); saveState(); });
@@ -796,7 +864,7 @@ function boot(libs){
       }
       return;
     }
-    if(fmt==='stl'){ dl(part.id+'.stl', facesToSTL(out.faces, part.id)); return; }
+    if(fmt==='stl'){ dl(part.id+'.stl', facesToSTL(out.faces, part.id), 'application/sla'); return; }
     if(fmt==='dxf'){                         // one DXF per unique panel shape + cutlist (zip)
       const faces=out.faces, map=edgeMapper(faces), groups={}; let gi=0;
       faces.forEach(t=>{ const s=sig3d(t,map);
@@ -928,15 +996,45 @@ function boot(libs){
     setStyle(partId,s){ view.styles[partId]=s; applyVisAndStyle(); },
     setView(name){ if(VIEWS[name]) setView(VIEWS[name]); },
     report(){ return geometryReport(); },
+    // Camera/navigation state — for diagnosing zoom & pan behaviour headlessly.
+    view(){ return {
+      pos:camera.position.toArray(), target:controls.target.toArray(),
+      dist:camera.position.distanceTo(controls.target),
+      near:camera.near, far:camera.far,
+      minDistance:controls.minDistance, maxDistance:controls.maxDistance,
+    }; },
     parts(){ return SCHEMA.map(p=>({ id:p.id, name:p.name, fab:p.fab, exports:p.exports||[] })); },
     manifold(partId){
-      if(partId!=null){ const out=lastOuts[partId]; return out&&out.faces?analyzeManifold(out.faces):null; }
+      // Analytic parts expose `faces` (polygon soup); kernel parts expose `mesh`
+      // (OCC triangulation). Both are welded + edge-classified the same way, so the
+      // watertight verdict is MEASURED, never assumed — a bad boolean fuse is caught.
+      const analyse=(part)=>{
+        const out=lastOuts[part.id]; if(!out) return null;
+        if(out.faces) return analyzeManifold(out.faces);
+        if(out.mesh){ const f=meshToFaces(out.mesh); return f?analyzeManifold(f):null; }
+        return null;
+      };
+      if(partId!=null){ const part=SCHEMA.find(p=>p.id===partId); return part?analyse(part):null; }
       const all={};
-      for(const part of SCHEMA){ const out=lastOuts[part.id]; if(out&&out.faces) all[part.id]=analyzeManifold(out.faces); }
+      for(const part of SCHEMA){ const m=analyse(part); if(m) all[part.id]=m; }
       return all;
     },
     render(){ renderer.render(scene,camera); },
     screenshot(){ renderer.render(scene,camera); return renderer.domElement.toDataURL('image/png'); },
+    // Regenerate a part's export as a base64 data URL — the same blobSTL/blobSTEP/
+    // facesToSTL paths the Export buttons use, but callable headlessly (agents
+    // regenerating committed export artifacts, CI, etc.). null if unavailable.
+    async exportBlob(partId, fmt){
+      const out=lastOuts[partId]; if(!out) return null;
+      let blob=null;
+      if(fmt==='step' && out.blobSTEP) blob=await out.blobSTEP();
+      else if(fmt==='stl' && out.blobSTL) blob=await out.blobSTL();
+      else if(fmt==='stl' && out.faces) blob=facesToSTL(out.faces, partId);
+      if(!blob) return null;
+      const bytes=new Uint8Array(await blob.arrayBuffer());
+      let bin=''; for(let i=0;i<bytes.length;i++) bin+=String.fromCharCode(bytes[i]);
+      return 'data:'+(blob.type||'application/octet-stream')+';base64,'+btoa(bin);
+    },
     ready:true,
     solving:false,
     solveCount:0,
