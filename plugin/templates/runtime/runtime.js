@@ -75,14 +75,20 @@ function analyzeManifold(faces){
 }
 
 /* ============================================ panel-flatten / DXF / zip (export) */
-function flatten(t){
+// Maps 3D points on face t's plane into its 2D cut frame (outline min corner at 0,0).
+function faceFrame(t){
   const o=t[0], u=unit(sub(t[1],o));
   const nrm=unit(cross(sub(t[1],o),sub(t[2],o)));
   const v=cross(nrm,u);
-  let pts=t.map(p=>[dot(sub(p,o),u), dot(sub(p,o),v)]);
-  const mnx=Math.min(...pts.map(p=>p[0])), mny=Math.min(...pts.map(p=>p[1]));
-  return pts.map(p=>[p[0]-mnx, p[1]-mny]);
+  const proj=p=>[dot(sub(p,o),u), dot(sub(p,o),v)];
+  const raw=t.map(proj);
+  const mnx=Math.min(...raw.map(p=>p[0])), mny=Math.min(...raw.map(p=>p[1]));
+  return p=>{ const q=proj(p); return [q[0]-mnx, q[1]-mny]; };
 }
+function flatten(t){ const f=faceFrame(t); return t.map(f); }
+// Circular cutouts a model attaches to a face (face.holes=[{center:[x,y,z], d}]),
+// in the same 2D frame as flatten(t). Export-only: the 3D view draws the solid face.
+function flattenHoles(t){ const f=faceFrame(t); return (t.holes||[]).map(h=>({c:f(h.center), r:h.d/2})); }
 function polyEdges(f){ const e=[];
   for(let k=0;k<f.length;k++) e.push(len(sub(f[k],f[(k+1)%f.length]))); return e; }
 function edgeMapper(faces){
@@ -112,7 +118,7 @@ function buildZip(files){
   const out=new Uint8Array(total); let p=0; for(const a of all){ out.set(a,p); p+=a.length; }
   return out;
 }
-function panelDXF(pts,label){
+function panelDXF(pts,label,holes=[]){
   // R12 (AC1009) DXF — the widest-accepted cut-file format. R12 predates LWPOLYLINE,
   // so a closed outline is a heavyweight POLYLINE (66=1 "vertices follow", 70=1 closed)
   // + one VERTEX per point + SEQEND. R12 needs no entity handles or subclass markers.
@@ -120,6 +126,7 @@ function panelDXF(pts,label){
   s+='0\nPOLYLINE\n8\nCUT\n66\n1\n70\n1\n';
   for(const p of pts) s+='0\nVERTEX\n8\nCUT\n10\n'+p[0].toFixed(3)+'\n20\n'+p[1].toFixed(3)+'\n';
   s+='0\nSEQEND\n8\nCUT\n';
+  for(const h of holes) s+='0\nCIRCLE\n8\nCUT\n10\n'+h.c[0].toFixed(3)+'\n20\n'+h.c[1].toFixed(3)+'\n40\n'+h.r.toFixed(3)+'\n';
   const cx=pts.reduce((a,p)=>a+p[0],0)/pts.length, cy=pts.reduce((a,p)=>a+p[1],0)/pts.length;
   s+='0\nTEXT\n8\nLABEL\n10\n'+cx.toFixed(2)+'\n20\n'+cy.toFixed(2)+'\n40\n14\n1\n'+label+'\n0\nENDSEC\n0\nEOF\n';
   return s;
@@ -718,10 +725,10 @@ function boot(libs){
       faces.forEach((f,fi)=>{
         const s=sig3d(f,map);
         if(!(s in groupMap)){
-          const pts2d=flatten(f);
+          const pts2d=flatten(f), holes=flattenHoles(f);
           const w=Math.max(...pts2d.map(p=>p[0])), h=Math.max(...pts2d.map(p=>p[1]));
           const lbl=String.fromCharCode(65+gi++);
-          groupMap[s]={ id:'P'+lbl, label:'Panel '+lbl, pts2d, dims:{w:Math.round(w),h:Math.round(h)}, qty:0, faceIndices:[] };
+          groupMap[s]={ id:'P'+lbl, label:'Panel '+lbl, pts2d, holes, dims:{w:Math.round(w),h:Math.round(h)}, qty:0, faceIndices:[] };
         }
         groupMap[s].qty++; groupMap[s].faceIndices.push(fi);
       });
@@ -732,12 +739,13 @@ function boot(libs){
   }
 
   // Tiny inline SVG preview of a flattened panel shape.
-  function pieceSVG(pts2d, sz){
+  function pieceSVG(pts2d, sz, holes=[]){
     const w=Math.max(...pts2d.map(p=>p[0]))||1, h=Math.max(...pts2d.map(p=>p[1]))||1;
     const sc=Math.min((sz-8)/w,(sz-8)/h);
     const tx=(sz-w*sc)/2, ty=(sz-h*sc)/2;
     const pts=pts2d.map(p=>`${(p[0]*sc+tx).toFixed(1)},${((h-p[1])*sc+ty).toFixed(1)}`).join(' ');
-    return `<svg xmlns="http://www.w3.org/2000/svg" width="${sz}" height="${sz}" viewBox="0 0 ${sz} ${sz}"><polygon points="${pts}" fill="rgba(57,208,216,.12)" stroke="#39d0d8" stroke-width="1.5" stroke-linejoin="round"/></svg>`;
+    const circles=holes.map(c=>`<circle cx="${(c.c[0]*sc+tx).toFixed(1)}" cy="${((h-c.c[1])*sc+ty).toFixed(1)}" r="${Math.max(1,c.r*sc).toFixed(1)}" fill="none" stroke="#39d0d8" stroke-width="1.2"/>`).join('');
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="${sz}" height="${sz}" viewBox="0 0 ${sz} ${sz}"><polygon points="${pts}" fill="rgba(57,208,216,.12)" stroke="#39d0d8" stroke-width="1.5" stroke-linejoin="round"/>${circles}</svg>`;
   }
 
   // Highlight a set of faces in the 3D view by adding a temporary overlay mesh.
@@ -794,7 +802,7 @@ function boot(libs){
           const card=document.createElement('div'); card.className='piece-card';
           card.dataset.part=part.id; card.dataset.piece=piece.id;
           const svgEl=document.createElement('div'); svgEl.className='piece-svg';
-          if(piece.pts2d) svgEl.innerHTML=pieceSVG(piece.pts2d,60);
+          if(piece.pts2d) svgEl.innerHTML=pieceSVG(piece.pts2d,60,piece.holes);
           const info=document.createElement('div'); info.className='piece-info';
           const dimsStr=piece.dims?piece.dims.w+' × '+piece.dims.h+' mm':'';
           info.innerHTML=`<div class="piece-label">${piece.label||piece.id}</div><div class="piece-qty">×${piece.qty}</div><div class="piece-dims">${dimsStr}</div>`;
@@ -843,7 +851,23 @@ function boot(libs){
   // Export a single piece type as its own DXF.
   function exportPiece(part, piece){
     if(!piece.pts2d) return;
-    dl(`${part.id}_${piece.id}.dxf`, new TextEncoder().encode(panelDXF(piece.pts2d, piece.id)));
+    dl(`${part.id}_${piece.id}.dxf`, new TextEncoder().encode(panelDXF(piece.pts2d, piece.id, piece.holes)));
+  }
+
+  // One DXF per unique panel shape + cutlist.txt, zipped.
+  function panelsDXFZip(part, out){
+    const faces=out.faces, map=edgeMapper(faces), groups={}; let gi=0;
+    faces.forEach(t=>{ const s=sig3d(t,map);
+      if(!(s in groups)) groups[s]={label:String.fromCharCode(65+gi++),pts:flatten(t),holes:flattenHoles(t),count:0}; groups[s].count++; });
+    const enc=new TextEncoder(), files=[];
+    let cut='Panels — cut list\n==========================\n'+`${part.name}\n\n`;
+    for(const k in groups){ const g=groups[k];
+      files.push({name:`panel_P${g.label}_x${g.count}.dxf`, data:enc.encode(panelDXF(g.pts,'P'+g.label,g.holes))});
+      const w=Math.max(...g.pts.map(p=>p[0])), h=Math.max(...g.pts.map(p=>p[1]));
+      const holeNote=g.holes.length ? '   + '+g.holes.map(c=>`Ø${Math.round(c.r*2)}`).join(', ')+' hole' : '';
+      cut+=`P${g.label}:  qty ${g.count}   (${Math.round(w)} x ${Math.round(h)} mm)${holeNote}\n`; }
+    files.push({name:'cutlist.txt', data:enc.encode(cut)});
+    return buildZip(files);
   }
 
   /* ============================================================ doExport ======= */
@@ -865,19 +889,7 @@ function boot(libs){
       return;
     }
     if(fmt==='stl'){ dl(part.id+'.stl', facesToSTL(out.faces, part.id), 'application/sla'); return; }
-    if(fmt==='dxf'){                         // one DXF per unique panel shape + cutlist (zip)
-      const faces=out.faces, map=edgeMapper(faces), groups={}; let gi=0;
-      faces.forEach(t=>{ const s=sig3d(t,map);
-        if(!(s in groups)) groups[s]={label:String.fromCharCode(65+gi++),pts:flatten(t),count:0}; groups[s].count++; });
-      const enc=new TextEncoder(), files=[];
-      let cut='Panels — cut list\n==========================\n'+`${part.name}\n\n`;
-      for(const k in groups){ const g=groups[k];
-        files.push({name:`panel_P${g.label}_x${g.count}.dxf`, data:enc.encode(panelDXF(g.pts,'P'+g.label))});
-        const w=Math.max(...g.pts.map(p=>p[0])), h=Math.max(...g.pts.map(p=>p[1]));
-        cut+=`P${g.label}:  qty ${g.count}   (${Math.round(w)} x ${Math.round(h)} mm)\n`; }
-      files.push({name:'cutlist.txt', data:enc.encode(cut)});
-      dl(part.id+'_panels_dxf.zip', buildZip(files), 'application/zip'); return;
-    }
+    if(fmt==='dxf'){ dl(part.id+'_panels_dxf.zip', panelsDXFZip(part, out), 'application/zip'); return; }
     if(fmt==='svg'){
       const faces=out.faces, map=edgeMapper(faces), groups={}; let gi=0, gap=25, maxW=1250;
       let x=0,y=0,rowH=0; const placed=[];
@@ -885,12 +897,14 @@ function boot(libs){
         if(!(s in groups)) groups[s]=String.fromCharCode(65+(gi++));
         const w=Math.max(...f.map(p=>p[0])), h=Math.max(...f.map(p=>p[1]));
         if(x+w>maxW){ x=0; y+=rowH+gap; rowH=0; }
-        placed.push({pts:f.map(p=>[p[0]+x,p[1]+y]),label:'P'+groups[s]}); x+=w+gap; rowH=Math.max(rowH,h); });
+        const holes=flattenHoles(t).map(c=>({c:[c.c[0]+x,c.c[1]+y], r:c.r}));
+        placed.push({pts:f.map(p=>[p[0]+x,p[1]+y]),holes,label:'P'+groups[s]}); x+=w+gap; rowH=Math.max(rowH,h); });
       const W=Math.max(...placed.map(p=>Math.max(...p.pts.map(q=>q[0]))))+gap;
       const Ht=Math.max(...placed.map(p=>Math.max(...p.pts.map(q=>q[1]))))+gap;
       let s=`<svg xmlns="http://www.w3.org/2000/svg" width="${W.toFixed(1)}mm" height="${Ht.toFixed(1)}mm" viewBox="0 0 ${W.toFixed(1)} ${Ht.toFixed(1)}">`;
       for(const pan of placed){ const dpts=pan.pts.map(p=>`${p[0].toFixed(2)},${(Ht-p[1]).toFixed(2)}`).join(' ');
         s+=`<polygon points="${dpts}" fill="none" stroke="#0a5b66" stroke-width="0.4"/>`;
+        for(const c of pan.holes) s+=`<circle cx="${c.c[0].toFixed(2)}" cy="${(Ht-c.c[1]).toFixed(2)}" r="${c.r.toFixed(2)}" fill="none" stroke="#0a5b66" stroke-width="0.4"/>`;
         const cx=pan.pts.reduce((a,p)=>a+p[0],0)/pan.pts.length, cy=pan.pts.reduce((a,p)=>a+p[1],0)/pan.pts.length;
         s+=`<text x="${cx.toFixed(1)}" y="${(Ht-cy).toFixed(1)}" font-size="14" fill="#0a5b66" text-anchor="middle">${pan.label}</text>`; }
       s+='</svg>'; dl(part.id+'_panels.svg', s, 'image/svg+xml'); return;
@@ -1022,14 +1036,15 @@ function boot(libs){
     render(){ renderer.render(scene,camera); },
     screenshot(){ renderer.render(scene,camera); return renderer.domElement.toDataURL('image/png'); },
     // Regenerate a part's export as a base64 data URL — the same blobSTL/blobSTEP/
-    // facesToSTL paths the Export buttons use, but callable headlessly (agents
-    // regenerating committed export artifacts, CI, etc.). null if unavailable.
+    // facesToSTL/panelsDXFZip paths the Export buttons use, but callable headlessly
+    // (agents regenerating committed export artifacts, CI, etc.). null if unavailable.
     async exportBlob(partId, fmt){
       const out=lastOuts[partId]; if(!out) return null;
       let blob=null;
       if(fmt==='step' && out.blobSTEP) blob=await out.blobSTEP();
       else if(fmt==='stl' && out.blobSTL) blob=await out.blobSTL();
       else if(fmt==='stl' && out.faces) blob=facesToSTL(out.faces, partId);
+      else if(fmt==='dxf' && out.faces){ const part=SCHEMA.find(q=>q.id===partId); blob=new Blob([panelsDXFZip(part, out)], {type:'application/zip'}); }
       if(!blob) return null;
       const bytes=new Uint8Array(await blob.arrayBuffer());
       let bin=''; for(let i=0;i<bytes.length;i++) bin+=String.fromCharCode(bytes[i]);
@@ -1053,5 +1068,5 @@ function boot(libs){
   rebuild();
 }
 
-window.CADABRA = { boot, version: "2.4.1" };
+window.CADABRA = { boot, version: "2.5.0" };
 })();

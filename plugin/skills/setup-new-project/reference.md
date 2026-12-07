@@ -55,6 +55,13 @@ Faces  →  Array<Array<[x:number, y:number, z:number]>>
   (shells==1, boundaryEdges==0, nonManifoldEdges==0 ⇒ watertight:true) and
   verify.mjs's watertight gate.
 
+  HOLES (cut-sheet/milled only) — a face array may carry an optional
+  `holes` property: `face.holes = [{ center:[x,y,z], d:number }]`, where
+  `center` lies on the face's plane and `d` is the diameter (mm). Each hole is
+  cut as a circle in that panel's DXF (CUT layer), the SVG nesting layout, the
+  Export-tab preview, and noted in cutlist.txt. Export-only: the 3D view and
+  manifold() still see the solid face.
+
 BuildCtx
   { [partId]: buildOut, MATERIALS:{ [key]:{ rho:number, price:number } } }
   Shared build context passed to build/transform/metrics/cost.
@@ -135,6 +142,7 @@ if `exportPieces` is absent or returns null:
 - **`cut-sheet` / `milled`** → auto sig3d panel groups from `out.faces` (one group
   per unique shape, labelled A/B/C…). Each group shows a 2D polygon preview, qty,
   dimensions, a per-piece DXF button, and batch ZIP + SVG nesting actions.
+  Circular cutouts set via `face.holes` (see `Faces`) appear in all of these.
 - **`printed` / kernel** → whole-part solid mode: metrics rows (+ cost row if
   defined) + STL/STEP buttons.
 - **`carpentry`** → treated as cut-sheet for now (board-list is future work).
@@ -352,6 +360,10 @@ window.__app = {
   report(),                 // bbox/volume/cavity/fits per part + assembly roll-up
   parts(),                  // [{id,name,fab,exports}]
   render(), screenshot(),   // screenshot() → PNG dataURL (preserveDrawingBuffer)
+  exportBlob(partId, fmt),  // → Promise<dataURL|null>; fmt 'stl' | 'step' | 'dxf'
+                             // ('dxf' = panel DXF zip + cutlist, cut-sheet parts)
+  manifold(partId?),        // watertight analysis: {shells, boundaryEdges, …, watertight}
+  view(),                   // camera position/target/distance/near/far/limits
   ready,                    // true once booted
   solving, solveCount,      // async-build state: wait for solveCount>0 && !solving
   lastError,                // string | null — set when the last rebuild threw,

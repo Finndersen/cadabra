@@ -218,6 +218,8 @@ Update PROJECT.md's decision log.
 **Export tab** — Design / Export toggle in the sidebar:
 - **cut-sheet / milled**: panel-type grid (2D preview, qty, dims). Click a panel
   card to highlight those faces in the 3D view. Per-piece DXF + batch ZIP/SVG.
+  Circular cutouts (wiring/fixing holes) go on the face as `face.holes` — see
+  `reference.md` → `Faces`.
 - **printed / kernel**: estimate rows (volume, mass, cost) + STL/STEP buttons.
 
 Set `exports:['dxf','svg','stl']` etc. on each part. Parts with no `exports:[]`

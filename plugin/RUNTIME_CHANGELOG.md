@@ -24,10 +24,18 @@ type (`patch` / `minor` / `MAJOR`). Below that:
 
 ---
 
-## Unreleased
+## 2.5.0 — 2026-12-06 — minor
 
-**Auto-upgrade safe:** yes (pending a version bump)
-**model.js compatibility:** Fully backward-compatible. No changes to model.js API.
+**Auto-upgrade safe:** yes
+**model.js compatibility:** Fully backward-compatible. New optional `holes`
+property on a face array; absent = no cutouts, identical to current behavior.
+
+**Circular cutouts on cut-sheet panels.** A model can attach
+`face.holes = [{ center:[x,y,z], d }]` to a face (e.g. a wiring hole in a panel);
+the hole is cut in every panel export — DXF `CIRCLE` on the CUT layer, the SVG
+nesting layout, the Export-tab previews — and noted in `cutlist.txt`. Export-only:
+the 3D view still draws the solid face. `exportBlob(id,'dxf')` now also returns
+the panel DXF zip headlessly.
 
 Added `window.__app.manifold(partId?)` — a manifold/watertight analysis for a
 part's built geometry (or all parts, if called with no argument). Welds
